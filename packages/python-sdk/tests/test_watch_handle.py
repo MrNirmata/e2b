@@ -218,3 +218,96 @@ async def test_async_on_exit_error_does_not_leak():
     await handle._wait
     assert handle._wait.done()
     assert handle._wait.exception() is None
+
+
+# --- Async WatchHandle: stop() from on_event / on_exit ---
+
+
+async def test_async_stop_from_on_event_returns_cleanly():
+    closed = asyncio.Event()
+    received = []
+    after_stop = []
+    exit_calls = []
+    handle_box = {}
+
+    async def events():
+        try:
+            yield _fs_event("target.txt")
+            yield _fs_event("later.txt")
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    async def on_event(event):
+        received.append(event.name)
+        if event.name == "target.txt":
+            # "Watch until a target file appears, then stop" — stop() must not
+            # cancel this callback's own task.
+            await handle_box["handle"].stop()
+            after_stop.append(True)
+
+    handle = AsyncWatchHandle(
+        events=events(),
+        on_event=on_event,
+        on_exit=exit_calls.append,
+    )
+    handle_box["handle"] = handle
+
+    await handle._wait
+
+    assert after_stop == [True]
+    assert received == ["target.txt"]
+    assert closed.is_set()
+    assert exit_calls == [None]
+
+
+async def test_async_stop_from_on_exit_returns_cleanly():
+    exit_calls = []
+    after_stop = []
+    handle_box = {}
+
+    async def events():
+        yield _fs_event("a.txt")
+
+    async def on_exit(err):
+        exit_calls.append(err)
+        await handle_box["handle"].stop()
+        after_stop.append(True)
+
+    handle = AsyncWatchHandle(
+        events=events(),
+        on_event=lambda e: None,
+        on_exit=on_exit,
+    )
+    handle_box["handle"] = handle
+
+    await handle._wait
+
+    assert after_stop == [True]
+    assert exit_calls == [None]
+
+
+async def test_async_stop_from_external_task_closes_stream_and_fires_on_exit():
+    started = asyncio.Event()
+    closed = asyncio.Event()
+    exit_calls = []
+
+    async def events():
+        try:
+            started.set()
+            await asyncio.Event().wait()  # block until cancelled by stop()
+            yield  # pragma: no cover - never reached
+        finally:
+            closed.set()
+
+    handle = AsyncWatchHandle(
+        events=events(),
+        on_event=lambda e: None,
+        on_exit=exit_calls.append,
+    )
+
+    await started.wait()
+    await handle.stop()
+
+    assert closed.is_set()
+    assert exit_calls == [None]

@@ -37,8 +37,14 @@ class AsyncWatchHandle:
         """
         Stop watching the directory.
         """
-        self._wait.cancel()
-        await asyncio.wait([self._wait])
+        # `on_event` and `on_exit` run on `_wait`. Cancelling that task from
+        # inside those callbacks would cancel `stop()` itself (`CancelledError`
+        # before the stream is closed). Skip cancel/wait when we *are* `_wait`;
+        # closing the generator is enough for the loop to end after the
+        # current callback returns.
+        if asyncio.current_task() is not self._wait:
+            self._wait.cancel()
+            await asyncio.wait([self._wait])
         try:
             await self._events.aclose()
         except Exception:
